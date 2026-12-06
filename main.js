@@ -3,6 +3,7 @@ const tabList = document.querySelector('.thumbnails');
 const panel = document.querySelector('#gallery-panel');
 const galleryAvif = document.querySelector('#gallery-avif');
 const galleryImage = document.querySelector('#gallery-image');
+const galleryCopy = document.querySelector('.gallery-copy');
 const galleryChapter = document.querySelector('#gallery-chapter');
 const galleryTitle = document.querySelector('#gallery-title');
 const galleryDescription = document.querySelector('#gallery-description');
@@ -12,59 +13,96 @@ const viewer = document.querySelector('#viewer');
 const viewerAvif = document.querySelector('#viewer-avif');
 const viewerImage = document.querySelector('#viewer-image');
 const viewerChapter = document.querySelector('#viewer-chapter');
+const viewerCounter = document.querySelector('#viewer-counter');
 const viewerTitle = document.querySelector('#viewer-title');
 const viewerDetails = document.querySelector('#viewer-details');
+const viewerBody = document.querySelector('.viewer-body');
 const motion = window.matchMedia('(prefers-reduced-motion: no-preference)');
-const imageAnimations = new Map();
 let current = 0;
+let transitionToken = 0;
 
-function showImage(avifSource, image, base, alt, direction) {
+function setPictureSources(avifSource, image, base, alt) {
   avifSource.srcset = `${base}-480.avif 480w, ${base}.avif 768w`;
   image.srcset = `${base}-480.webp 480w, ${base}.webp 768w`;
   image.src = `${base}.webp`;
   image.alt = alt;
-  imageAnimations.get(image)?.cancel();
-  if (direction && motion.matches) {
-    imageAnimations.set(image, image.animate(
-      [{ opacity: .3, transform: 'translateX(' + (direction * 12) + 'px)' }, { opacity: 1, transform: 'translateX(0)' }],
-      { duration: 380, easing: 'cubic-bezier(.22, 1, .36, 1)' }
-    ));
+}
+
+async function swapSmooth(avifSource, image, copyEl, base, alt, direction, applyText) {
+  const token = ++transitionToken;
+  const animate = Boolean(direction && motion.matches);
+
+  if (!animate) {
+    setPictureSources(avifSource, image, base, alt);
+    applyText();
+    return;
   }
+
+  image.style.transform = `translateX(${direction * -8}px)`;
+  image.classList.add('is-switching');
+  if (copyEl) copyEl.classList.add('is-switching');
+
+  await new Promise(resolve => setTimeout(resolve, 150));
+  if (token !== transitionToken) return;
+
+  setPictureSources(avifSource, image, base, alt);
+  applyText();
+
+  try {
+    await image.decode();
+  } catch {}
+  if (token !== transitionToken) return;
+
+  image.style.transition = 'none';
+  image.style.transform = `translateX(${direction * 10}px)`;
+  void image.offsetWidth;
+  image.style.transition = '';
+  image.style.transform = 'translateX(0)';
+  image.classList.remove('is-switching');
+  if (copyEl) copyEl.classList.remove('is-switching');
 }
 
 function selectArtwork(index, direction) {
-  current = (index + tabs.length) % tabs.length;
+  const next = (index + tabs.length) % tabs.length;
+  const changed = next !== current;
+  current = next;
   const selected = tabs[current];
   const sourceImg = selected.querySelector('img');
   const base = selected.dataset.base;
   const chapter = selected.dataset.chapter;
   const title = selected.dataset.title;
   const description = selected.dataset.description;
+  const counterText = String(current + 1).padStart(2, '0') + ' / ' + String(tabs.length).padStart(2, '0');
 
   for (const tab of tabs) {
     tab.setAttribute('aria-selected', String(tab === selected));
     tab.tabIndex = tab === selected ? 0 : -1;
   }
   panel.setAttribute('aria-labelledby', selected.id);
-  showImage(galleryAvif, galleryImage, base, sourceImg.alt, viewer.open ? 0 : direction);
-  galleryChapter.textContent = chapter;
-  galleryTitle.textContent = title;
-  galleryDescription.textContent = description;
-  galleryCount.textContent = String(current + 1).padStart(2, '0') + ' / ' + String(tabs.length).padStart(2, '0');
+  galleryCount.textContent = counterText;
   galleryStatus.textContent = (current + 1) + ' из ' + tabs.length + '. ' + title;
 
-  showImage(viewerAvif, viewerImage, base, sourceImg.alt, viewer.open ? direction : 0);
-  viewerChapter.textContent = chapter + ' · ' + String(current + 1).padStart(2, '0') + ' / ' + String(tabs.length).padStart(2, '0');
-  viewerTitle.textContent = title;
-  viewerDetails.textContent = description;
+  const updateGalleryText = () => {
+    galleryChapter.textContent = chapter;
+    galleryTitle.textContent = title;
+    galleryDescription.textContent = description;
+  };
+  const updateViewerText = () => {
+    viewerChapter.textContent = chapter;
+    viewerCounter.textContent = counterText;
+    viewerTitle.textContent = title;
+    viewerDetails.textContent = description;
+    if (viewer.open && viewerBody) viewerBody.scrollTo({ top: 0, behavior: motion.matches ? 'smooth' : 'instant' });
+  };
 
-  const bounds = tabList.getBoundingClientRect();
-  const selectedBounds = selected.getBoundingClientRect();
-  if (selectedBounds.left < bounds.left || selectedBounds.right > bounds.right) {
-    tabList.scrollTo({
-      left: selected.offsetLeft - 5,
-      behavior: motion.matches && !viewer.open ? 'smooth' : 'instant'
-    });
+  if (viewer.open) {
+    setPictureSources(galleryAvif, galleryImage, base, sourceImg.alt);
+    updateGalleryText();
+    swapSmooth(viewerAvif, viewerImage, viewerDetails, base, sourceImg.alt, changed ? direction : 0, updateViewerText);
+  } else {
+    setPictureSources(viewerAvif, viewerImage, base, sourceImg.alt);
+    updateViewerText();
+    swapSmooth(galleryAvif, galleryImage, galleryCopy, base, sourceImg.alt, changed ? direction : 0, updateGalleryText);
   }
 }
 
@@ -88,9 +126,34 @@ for (const button of document.querySelectorAll('[data-step]')) {
   });
 }
 
+function bindSwipe(element) {
+  if (!element) return;
+  let startX = 0;
+  let startY = 0;
+  element.addEventListener('touchstart', event => {
+    if (event.touches.length !== 1) return;
+    startX = event.touches[0].clientX;
+    startY = event.touches[0].clientY;
+  }, { passive: true });
+  element.addEventListener('touchend', event => {
+    if (!startX || event.changedTouches.length !== 1) return;
+    const dx = event.changedTouches[0].clientX - startX;
+    const dy = event.changedTouches[0].clientY - startY;
+    startX = 0;
+    if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      const direction = dx < 0 ? 1 : -1;
+      selectArtwork(current + direction, direction);
+    }
+  }, { passive: true });
+}
+
+bindSwipe(document.querySelector('.gallery-mat'));
+bindSwipe(document.querySelector('.viewer-media'));
+
 function openDialog(dialog, trigger) {
   trigger.focus({ preventScroll: true });
   dialog.showModal();
+  if (viewerBody) viewerBody.scrollTop = 0;
 }
 
 for (const trigger of document.querySelectorAll('[data-open-hero]')) {
@@ -126,18 +189,34 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
 }
 
+// Smooth, zero-flash scroll reveal (elements start hidden BEFORE entering viewport)
 if (motion.matches && 'IntersectionObserver' in window) {
-  const observer = new IntersectionObserver((entries, observer) => {
+  const revealTargets = [...document.querySelectorAll('[data-reveal]')];
+  const observer = new IntersectionObserver((entries, obs) => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
-      observer.unobserve(entry.target);
-      if (motion.matches) {
-        entry.target.animate(
-          [{ opacity: .4, transform: 'translateY(24px)' }, { opacity: 1, transform: 'translateY(0)' }],
-          { duration: 740, easing: 'cubic-bezier(.22, 1, .36, 1)' }
-        );
-      }
+      entry.target.classList.add('is-visible');
+      obs.unobserve(entry.target);
     }
-  }, { threshold: .15 });
-  document.querySelectorAll('.collection-heading, .gallery, .author-copy, .author-portrait, .footer-header, .contact-grid').forEach(element => observer.observe(element));
+  }, { rootMargin: '0px 0px -5% 0px', threshold: 0.01 });
+
+  for (const el of revealTargets) {
+    const rect = el.getBoundingClientRect();
+    if (rect.top < window.innerHeight * 0.95) {
+      el.classList.add('is-visible');
+    } else {
+      observer.observe(el);
+    }
+  }
 }
+
+// Quietly warm browser cache for the other 3 paintings during idle time so switching never flashes
+const scheduleWarm = window.requestIdleCallback || (cb => setTimeout(cb, 1400));
+scheduleWarm(() => {
+  const suffix = window.devicePixelRatio > 1.3 || window.innerWidth > 900 ? '.avif' : '-480.avif';
+  tabs.slice(1).forEach(tab => {
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.src = tab.dataset.base + suffix;
+  });
+});
